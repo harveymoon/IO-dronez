@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Air65 Pilot</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-screen="live">
+<header class="topbar">
+  <div class="brand">AIR65&nbsp;PILOT</div>
+  <nav class="screens" aria-label="screens">
+    <button class="topbar-btn screen-btn active" data-screen="live">live</button>
+    <button class="topbar-btn screen-btn" data-screen="review">review</button>
+  </nav>
+  <div class="conn"><span class="dot" id="conn-dot"></span><span class="counts" id="conn-text">waiting for a flight process</span></div>
+  <div class="hbt-bar conn-bar" title="time since the last message from the flight process"><div id="conn-bar"></div></div>
+  <details class="settings-dropdown" id="settings-dropdown">
+    <summary class="topbar-btn" title="theme settings">settings</summary>
+    <div class="settings-menu">
+      <div class="settings-header">background tint</div>
+      <label class="settings-row"><span>hue</span><input type="range" id="set-hue" min="0" max="360" step="1" value="0"><span class="settings-value" id="set-hue-val">0°</span></label>
+      <label class="settings-row"><span>amount</span><input type="range" id="set-sat" min="0" max="30" step="1" value="0"><span class="settings-value" id="set-sat-val">0%</span></label>
+      <div class="settings-actions"><button id="set-reset" type="button">reset</button></div>
+    </div>
+  </details>
+</header>
+
+<!-- ============================== LIVE ============================== -->
+<main class="screen screen-live" id="screen-live">
+  <section class="pane pane-video">
+    <div class="dock-tabs-strip"><div class="dock-tab active">camera</div><div class="strip-meta" id="video-meta"></div></div>
+    <div class="video-wrap">
+      <canvas id="video" width="720" height="480" aria-label="drone camera with detected corners and estimated gates"></canvas>
+      <div class="empty" id="video-empty">
+        <p>No flight is running. Start one in a terminal; it holds on the pad until you press go:</p>
+        <code>air65 fly --sim --wait-go --policy runs/2026-12-13_225032_curriculum-v1/policy_best.pt --detector runs/2026-12-14_000212_det-v1/detector.pt</code>
+      </div>
+    </div>
+    <div class="fix-row">
+      <span class="fix-label">fix</span>
+      <div class="hbt-bar fix-bar" title="time since the camera last corrected the estimate; empty at the lost-gates limit"><div id="fix-bar"></div></div>
+      <span class="fix-val" id="fix-val">—</span>
+    </div>
+    <div class="legend"><span class="sw sw-det"></span>detected corners<span class="sw sw-est"></span>estimated gates<span class="sw sw-next"></span>next gate</div>
+  </section>
+
+  <section class="pane pane-map">
+    <div class="dock-tabs-strip"><div class="dock-tab active">course</div><div class="strip-meta" id="map-legend"></div></div>
+    <canvas id="map" aria-label="top-down map of the course and the drone"></canvas>
+  </section>
+
+  <section class="pane pane-sticks">
+    <div class="dock-tabs-strip"><div class="dock-tab active">sticks</div></div>
+    <div class="sticks">
+      <div class="gimbal"><svg viewBox="0 0 100 100" id="stick-l"><line x1="50" y1="0" x2="50" y2="100"/><line x1="0" y1="50" x2="100" y2="50"/><rect class="knob" x="46" y="96" width="8" height="8"/></svg><div class="gimbal-label"><span>yaw <b id="s-yaw">0</b></span><span>thr <b id="s-thr">0</b></span></div></div>
+      <div class="gimbal"><svg viewBox="0 0 100 100" id="stick-r"><line x1="50" y1="0" x2="50" y2="100"/><line x1="0" y1="50" x2="100" y2="50"/><rect class="knob" x="46" y="46" width="8" height="8"/></svg><div class="gimbal-label"><span>roll <b id="s-roll">0</b></span><span>pitch <b id="s-pitch">0</b></span></div></div>
+    </div>
+    <div class="armed-line" id="armed-line">disarmed</div>
+  </section>
+
+  <section class="pane pane-trace">
+    <div class="dock-tabs-strip"><div class="dock-tab active">last 10 s</div></div>
+    <div class="charts" id="live-charts"></div>
+  </section>
+
+  <aside class="pane pane-flight">
+    <div class="dock-tabs-strip"><div class="dock-tab active">flight</div><div class="strip-meta" id="flight-clock"></div></div>
+    <div class="flight-body">
+      <ol class="phases" id="phases">
+        <li data-p="ground">ground</li><li data-p="arming">arm</li><li data-p="takeoff">takeoff</li><li data-p="race">race</li><li data-p="land">land</li><li data-p="done">done</li>
+      </ol>
+      <div class="phase-big" id="phase-big">—</div>
+      <div class="phase-why" id="phase-why">no flight process</div>
+
+      <div class="block" id="checks-block">
+        <div class="log-label">before go</div>
+        <ul class="checks" id="checks"></ul>
+      </div>
+
+      <div class="block" id="numbers-block">
+        <div class="diag-grid" id="numbers"></div>
+      </div>
+
+      <div class="block">
+        <div class="log-label">laps</div>
+        <ol class="laps" id="laps"><li class="muted">none yet</li></ol>
+      </div>
+
+      <div class="block grow">
+        <div class="log-label">events</div>
+        <div class="events" id="events"></div>
+      </div>
+    </div>
+    <div class="controls">
+      <button id="btn-go" class="btn-go" disabled>go <kbd>G</kbd></button>
+      <div class="controls-row">
+        <button id="btn-abort" disabled title="in the air: land where it is; on the pad: disarm">abort and land <kbd>A</kbd></button>
+        <button id="btn-kill" class="btn-danger btn-kill" disabled title="disarm now: motors stop, it falls">kill <kbd>space</kbd></button>
+      </div>
+    </div>
+  </aside>
+</main>
+
+<!-- ============================== REVIEW ============================== -->
+<main class="screen screen-review" id="screen-review" hidden>
+  <section class="pane pane-list">
+    <div class="dock-tabs-strip"><div class="dock-tab active">flights</div><div class="strip-meta"><button class="mini" id="btn-refresh">refresh</button></div></div>
+    <div class="list" id="flight-list"></div>
+  </section>
+
+  <section class="pane pane-rvideo">
+    <div class="dock-tabs-strip"><div class="dock-tab active" id="rv-title">recording</div><div class="strip-meta" id="rv-meta"></div></div>
+    <div class="video-wrap">
+      <canvas id="rvideo" width="720" height="480" aria-label="recorded camera with detected corners"></canvas>
+      <div class="empty" id="rv-empty"><p>Pick a flight on the left to play it back.</p></div>
+    </div>
+    <div class="scrub">
+      <button id="btn-play" class="mini" disabled>play</button>
+      <input type="range" id="scrub" min="0" max="1000" value="0" step="1" disabled aria-label="flight time">
+      <span class="scrub-time" id="scrub-time">—</span>
+    </div>
+  </section>
+
+  <section class="pane pane-rmap">
+    <div class="dock-tabs-strip"><div class="dock-tab active">course</div><div class="strip-meta" id="rmap-legend"></div></div>
+    <canvas id="rmap" aria-label="top-down map of the recorded track"></canvas>
+    <div class="diag-grid summary" id="summary"></div>
+  </section>
+
+  <section class="pane pane-rcharts">
+    <div class="dock-tabs-strip"><div class="dock-tab active">traces</div><div class="strip-meta muted">click or drag a trace to move through the flight</div></div>
+    <div class="charts charts-wide" id="review-charts"></div>
+  </section>
+</main>
+
+<script src="app.js"></script>
+</body>
+</html>

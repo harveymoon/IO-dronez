@@ -129,6 +129,7 @@ class Pilot:
         self.lap_times: list[float] = []
         self._climb_from = None
         self._last_lap_t = None
+        self.go = True                            # False: hold on the pad until go is set (the UI's GO)
 
     # ---- inputs --------------------------------------------------------------------------------
 
@@ -142,10 +143,18 @@ class Pilot:
         self.yaw0 = yaw
         self._set(GROUND, t, "on the pad")
 
-    def frame(self, t_arrival: float, detections: np.ndarray) -> None:
+    def frame(self, t_arrival: float, detections: np.ndarray):
         res = self.est.frame(t_arrival, detections)
         if res.used:
             self.t_fix = t_arrival
+        return res
+
+    def abort(self, t: float) -> None:
+        """In the air: land where it is. On the pad: disarm."""
+        if self.phase in (TAKEOFF, RACE):
+            self._set(LAND, t, "abort")
+        elif self.phase in (GROUND, ARMING):
+            self._kill(t, "abort")
 
     # ---- control -------------------------------------------------------------------------------
 
@@ -239,7 +248,7 @@ class Pilot:
                 self._set(LAND, t, "lost the gates" if t - self.t_fix > c.lost_s else f"position uncertain ({sig:.2f} m)")
         if self.phase == GROUND:
             sticks = np.array([0.0, 0.0, 0.0, 0.0])
-            if t - self.t_phase >= c.settle_s and t - self.t_fix < 0.2:
+            if self.go and t - self.t_phase >= c.settle_s and t - self.t_fix < 0.2:
                 self.armed = True
                 self._set(ARMING, t, "arm")
         elif self.phase == ARMING:

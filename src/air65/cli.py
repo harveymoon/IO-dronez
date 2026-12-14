@@ -12,6 +12,7 @@
   air65 replay logs/<flight> --detector D.pt --video-out r.mp4     detector + estimator offline
   air65 fly --sim --policy P.pt --detector D.pt                    autonomous flight, real-time sim
   air65 fly --port COM5 --video kepyur --mhz 5800 --policy P.pt --detector D.pt   the real thing
+  air65 ui                                                         the flight dashboard (browser)
 """
 
 from __future__ import annotations
@@ -357,23 +358,35 @@ def cmd_fly(a) -> None:
         link = make_link(a, on_sent=on_sent, on_telemetry=telem)
         src = make_video(a)
     log.record_video(src)
-    print(f"logging to {log.dir}   (Space / Esc / Ctrl+C: disarm)")
+    print(f"logging to {log.dir}   (Space / Esc / Ctrl+C: disarm" + (", G: go)" if a.wait_go else ")"))
     link.start()
     src.start()
     try:
         first_frame(src)
         if a.sim:
             vbat = _LiveVbat(rig)
+        truth_fn = None
+        if a.sim:
+            from .fly.rigproc import _pose_at
+            from .timing import now_ns
+            truth_fn = lambda: _pose_at(rig.sh, now_ns())                       # noqa: E731
         res = run_live(course, a.policy, a.detector, link, src, log, PilotConfig(laps=a.laps), max_s=a.max_seconds,
                        vbat_box=vbat, cam=cam, time_scale=a.time_scale if a.sim else 1.0,
+                       wait_go=a.wait_go, truth_fn=truth_fn, sim=a.sim,
+                       camera_note="simulator" if a.sim else ("calibrated" if Path(a.camera).exists() else "placeholder model"),
                        ecfg=EstimatorConfig(video_delay_s=a.video_delay_ms / 1000, stick_delay_s=a.stick_delay_ms / 1000))
     finally:
         link.close()
         src.stop()
     if a.sim:
         res.update({f"sim_{k}": v for k, v in rig.truth.items()})
-    log.close(**{k: v for k, v in res.items() if k != "events"})
+    log.close(**res)
     print(json.dumps({k: v for k, v in res.items() if k != "events"}, indent=2))
+
+
+def cmd_ui(a) -> None:
+    from .ui.server import serve
+    serve(a.host, a.port, a.logs, open_browser=not a.no_browser)
 
 
 def cmd_calib_lens(a) -> None:
@@ -432,6 +445,8 @@ def main(argv=None) -> None:
     s.add_argument("--sim", action="store_true", help="no hardware: a real-time simulator plays the drone and camera")
     s.add_argument("--camera", default="cameras/air65.json", help="camera file from calib-lens / calib-mount")
     s.add_argument("--time-scale", type=float, default=1.0, help="--sim only: run in slow motion (0.5 = half speed)")
+    s.add_argument("--wait-go", action="store_true",
+                   help="hold on the pad until GO (the UI's button or the G key here) with every pre-flight check passed")
     s.add_argument("--video-delay-ms", type=float, default=35.0, help="capture to arrival at the PC (latency-flash)")
     s.add_argument("--stick-delay-ms", type=float, default=25.0, help="stick sent to motors responding (latency-osd minus video)")
     s.add_argument("--policy", required=True)
@@ -444,6 +459,13 @@ def main(argv=None) -> None:
     s.add_argument("--label", default="")
     s.add_argument("--notes", default="")
     s.set_defaults(fn=cmd_fly)
+
+    s = sub.add_parser("ui", help="the flight dashboard in the browser: pre-flight checks, live flight, review")
+    s.add_argument("--host", default="127.0.0.1", help="0.0.0.0 to reach it from a tablet on the network")
+    s.add_argument("--port", type=int, default=8765)
+    s.add_argument("--logs", default="logs")
+    s.add_argument("--no-browser", action="store_true")
+    s.set_defaults(fn=cmd_ui)
 
     s = sub.add_parser("calib-lens", help="fit the fisheye lens from a checkerboard waved in front of the drone")
     add_video_args(s)

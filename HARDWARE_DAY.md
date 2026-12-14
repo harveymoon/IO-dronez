@@ -4,6 +4,21 @@ The order to bring the real Air65 up, each step with the command and what "good"
 Every step writes to `logs/`. Nothing here arms the drone until step 8, and props stay off until
 step 7. The policy and detector paths are the current best checkpoints (see the end).
 
+## The dashboard
+
+Start it once in its own terminal and leave it open all day:
+
+    air65 ui                        (this PC only; add --host 0.0.0.0 to watch from a tablet)
+
+It opens http://localhost:8765/. **Live** shows whichever `air65 fly` is running: the camera
+with detected corners (white brackets) and the estimated gates (cyan outlines); when they sit
+on each other the estimator agrees with the camera. It also shows the course map, the sticks,
+the pre-flight checks, and the **go**, **abort and land** and **kill** buttons. Space or Esc
+on the page kills too. **Review** plays back any flight in `logs/` with its map and traces.
+To rehearse with no hardware:
+
+    air65 fly --sim --wait-go --time-scale 0.5 --policy <POLICY> --detector <DETECTOR>
+
 ## 0. Before you go
 
 - Print a checkerboard: 10 x 7 squares (9 x 6 inner corners), 25 mm squares, glued flat to card.
@@ -80,10 +95,12 @@ Claude replays these through the detector and estimator before anything flies it
 Only after step 7's replay shows the estimator tracking. Short and low first:
 
     air65 fly --port COMx --video kepyur --mhz <MHz> --policy <POLICY> --detector <DETECTOR> ^
-        --camera cameras/air65.json --video-delay-ms <step 4> --stick-delay-ms <step 4> --laps 0
+        --camera cameras/air65.json --video-delay-ms <step 4> --stick-delay-ms <step 4> --laps 0 --wait-go
 
-With `--laps 0` it takes off, holds about 1 m in front of gate 0, and lands once the race
-phase starts. Space or Esc disarms at once. Then `--laps 1`, then more.
+With `--wait-go` it sits disarmed on the pad until every check on the dashboard is green and you
+press **go** (or G in the terminal). With `--laps 0` it takes off, holds about 1 m in front of
+gate 0, and lands once the race phase starts. Space or Esc (terminal or dashboard) disarms at
+once; **abort and land** brings it down where it is. Then `--laps 1`, then more.
 
 ## Current checkpoints
 

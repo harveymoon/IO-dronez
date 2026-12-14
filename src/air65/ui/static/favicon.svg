@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- Photon Fleet palette: --bg #0a0a0a, --accent #7dd3fc. The viewfinder brackets of the
+       Photon icon around a gate: square board, square opening. -->
+  <rect width="32" height="32" fill="#0a0a0a"/>
+  <path d="M4 10 V4 H10" fill="none" stroke="#7dd3fc" stroke-width="2.5"/>
+  <path d="M22 4 H28 V10" fill="none" stroke="#7dd3fc" stroke-width="2.5"/>
+  <path d="M28 22 V28 H22" fill="none" stroke="#7dd3fc" stroke-width="2.5"/>
+  <path d="M10 28 H4 V22" fill="none" stroke="#7dd3fc" stroke-width="2.5"/>
+  <rect x="10" y="10" width="12" height="12" fill="none" stroke="#7dd3fc" stroke-width="3"/>
+</svg>
