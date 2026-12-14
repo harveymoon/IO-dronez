@@ -9,6 +9,7 @@
   air65 latency-osd --video uvc --port COM5                         stick-to-video delay (disarmed)
   air65 calib-lens --video kepyur --mhz 5800 --preview             fit the lens (checkerboard)
   air65 calib-mount --video kepyur --mhz 5800 --detector D.pt      camera tilt, drone on the pad
+  air65 replay logs/<flight> --detector D.pt --video-out r.mp4     detector + estimator offline
   air65 fly --sim --policy P.pt --detector D.pt                    autonomous flight, real-time sim
   air65 fly --port COM5 --video kepyur --mhz 5800 --policy P.pt --detector D.pt   the real thing
 """
@@ -394,6 +395,15 @@ def load_camera(path: str | None):
     return CameraModel()
 
 
+def cmd_replay(a) -> None:
+    from .course import Course
+    from .estimator.eskf import EstimatorConfig
+    from .replay import replay
+    cam = load_camera(a.camera)
+    replay(Path(a.log), a.detector, Course.load(a.course), cam,
+           EstimatorConfig(video_delay_s=a.video_delay_ms / 1000, stick_delay_s=a.stick_delay_ms / 1000), a.video_out)
+
+
 # ---- main -------------------------------------------------------------------------------------
 
 def main(argv=None) -> None:
@@ -452,6 +462,16 @@ def main(argv=None) -> None:
     s.add_argument("--frames", type=int, default=60)
     s.add_argument("--dry-run", action="store_true", help="report only, don't update the camera file")
     s.set_defaults(fn=cmd_calib_mount)
+
+    s = sub.add_parser("replay", help="run the detector and estimator over a recorded flight")
+    s.add_argument("log", help="a logs/<flight> folder")
+    s.add_argument("--detector", required=True)
+    s.add_argument("--camera", default="cameras/air65.json")
+    s.add_argument("--course", default="courses/oval-4.json")
+    s.add_argument("--video-delay-ms", type=float, default=35.0)
+    s.add_argument("--stick-delay-ms", type=float, default=25.0)
+    s.add_argument("--video-out", help="annotated mp4: detections and the estimate's gates")
+    s.set_defaults(fn=cmd_replay)
 
     s = sub.add_parser("record", help="log a flight: video, sticks sent, telemetry")
     add_video_args(s)

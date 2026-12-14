@@ -67,7 +67,7 @@ def run_live(course: Course, policy: str, detector: str, link, video: VideoSourc
 
     video.on_frame(on_frame)
     vbat_box = vbat_box if vbat_box is not None else {"v": 4.2}
-    p_log = log.stream("pilot", ["t_s", "phase", "armed", "roll", "pitch", "yaw", "thr", "x", "y", "z", "vx", "vy", "vz",
+    p_log = log.stream("pilot", ["t_s", "t_ns", "phase", "armed", "roll", "pitch", "yaw", "thr", "x", "y", "z", "vx", "vy", "vz",
                                  "sigma_m", "next_gate", "laps", "v_bat", "since_fix_s", "overruns"]) if log else None
     ticker = Ticker(100.0)
     t = 0.0
@@ -95,7 +95,7 @@ def run_live(course: Course, policy: str, detector: str, link, video: VideoSourc
                 link.disarm("disarm: pilot")
             if p_log:
                 x = pilot.est.x
-                p_log.row(round(t, 3), pilot.phase, int(armed), *np.round(sticks, 3), *np.round(x.p, 3), *np.round(x.v, 3),
+                p_log.row(round(t, 3), t0 + int(t * 1e9), pilot.phase, int(armed), *np.round(sticks, 3), *np.round(x.p, 3), *np.round(x.v, 3),
                           round(math.sqrt(max(np.trace(x.P[0:3, 0:3]), 0)), 3), pilot.gates.next, len(pilot.lap_times),
                           round(vbat_box["v"], 2), round(t - pilot.t_fix, 3), ticker.overruns)
             if pilot.phase == DONE and t - pilot.t_phase > 0.5:
