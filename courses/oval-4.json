@@ -9,7 +9,7 @@
         -1.0
       ],
       "yaw_deg": 0.0,
-      "shape": "board-v0",
+      "shape": "board-600",
       "measured": ""
     },
     {
@@ -20,7 +20,7 @@
         -1.0
       ],
       "yaw_deg": 90.0,
-      "shape": "board-v0",
+      "shape": "board-600",
       "measured": ""
     },
     {
@@ -31,7 +31,7 @@
         -1.0
       ],
       "yaw_deg": 180.0,
-      "shape": "board-v0",
+      "shape": "board-600",
       "measured": ""
     },
     {
@@ -42,18 +42,18 @@
         -1.0
       ],
       "yaw_deg": 270.0,
-      "shape": "board-v0",
+      "shape": "board-600",
       "measured": ""
     }
   ],
   "shapes": {
-    "board-v0": {
-      "name": "board-v0",
+    "board-600": {
+      "name": "board-600",
       "inner_w": 0.4,
       "inner_h": 0.4,
-      "outer_w": 0.7,
-      "outer_h": 0.7,
-      "thickness": 0.005
+      "outer_w": 0.6,
+      "outer_h": 0.6,
+      "thickness": 0.006
     }
   },
   "laps": 10,

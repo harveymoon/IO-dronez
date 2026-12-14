@@ -7,7 +7,8 @@ right as seen when flying through, z down. The board's centre (of the opening) i
 `yaw_deg` turns the board about the vertical. Corners are listed clockwise as seen when
 approaching: top-left, top-right, bottom-right, bottom-left (inner corners, then outer).
 
-Gate sizes below are placeholders until the boards are designed and cut.
+Gate board (chosen 2026-12-13): 600 mm square, 400 mm square opening, 6 mm sheet. Eight fit on a
+1220 x 2440 mm sheet (four gates + four spares); the 100 mm border gives clear outer corners.
 """
 
 from __future__ import annotations
@@ -24,12 +25,12 @@ COURSE_VERSION = 1
 
 @dataclass
 class GateShape:
-    name: str = "board-v0"
+    name: str = "board-600"
     inner_w: float = 0.40      # opening, metres
     inner_h: float = 0.40
-    outer_w: float = 0.70      # board
-    outer_h: float = 0.70
-    thickness: float = 0.005
+    outer_w: float = 0.60      # board
+    outer_h: float = 0.60
+    thickness: float = 0.006
 
     def corners_local(self) -> np.ndarray:
         """(8, 3) in the gate frame: 4 inner then 4 outer, TL TR BR BL as seen when approaching."""
@@ -43,7 +44,7 @@ class Gate:
     id: int
     position: tuple[float, float, float]        # opening centre, room frame (z down: -1.0 = 1 m up)
     yaw_deg: float                              # flight direction through the gate, 0 = room +x
-    shape: str = "board-v0"
+    shape: str = "board-600"
     measured: str = ""                          # how/when the pose was measured
 
 
@@ -51,7 +52,7 @@ class Gate:
 class Course:
     name: str
     gates: list[Gate]
-    shapes: dict[str, GateShape] = field(default_factory=lambda: {"board-v0": GateShape()})
+    shapes: dict[str, GateShape] = field(default_factory=lambda: {"board-600": GateShape()})
     laps: int = 10
     start: dict = field(default_factory=lambda: {"position": [0.0, 0.0, 0.0], "yaw_deg": 0.0})
     notes: str = ""
@@ -91,7 +92,7 @@ class Course:
     def from_dict(cls, d: dict) -> "Course":
         if d.get("version", 1) != COURSE_VERSION:
             raise ValueError(f"course version {d.get('version')} not supported")
-        shapes = {k: GateShape(**v) for k, v in d.get("shapes", {}).items()} or {"board-v0": GateShape()}
+        shapes = {k: GateShape(**v) for k, v in d.get("shapes", {}).items()} or {"board-600": GateShape()}
         gates = [Gate(**{**g, "position": tuple(g["position"])}) for g in d["gates"]]
         for g in gates:
             if g.shape not in shapes:

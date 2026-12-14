@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 import os
 import time
 from dataclasses import asdict
@@ -55,8 +56,9 @@ def mlp(i: int, sizes: list[int], o: int) -> nn.Sequential:
 
 
 class ActorCritic(nn.Module):
-    def __init__(self, obs_dim: int = OBS_DIM, act_dim: int = 4, hidden=(256, 256, 128)) -> None:
+    def __init__(self, obs_dim: int = OBS_DIM, act_dim: int = 4, hidden=(256, 256, 128), min_std: float = 0.05) -> None:
         super().__init__()
+        self.min_log_std = math.log(min_std)
         self.norm = RunningNorm(obs_dim)
         self.actor = mlp(obs_dim, list(hidden), act_dim)
         self.critic = mlp(obs_dim, list(hidden), 1)
@@ -64,7 +66,8 @@ class ActorCritic(nn.Module):
 
     def dist(self, obs: torch.Tensor):
         mean = torch.tanh(self.actor(self.norm(obs)))
-        return torch.distributions.Normal(mean, self.log_std.exp().expand_as(mean))
+        std = self.log_std.clamp(min=self.min_log_std).exp()   # floor keeps it exploring
+        return torch.distributions.Normal(mean, std.expand_as(mean))
 
     def value(self, obs: torch.Tensor) -> torch.Tensor:
         return self.critic(self.norm(obs))[:, 0]
@@ -79,9 +82,12 @@ def train(a) -> Path:
     dev = torch.device("cuda")
     torch.manual_seed(a.seed)
     course = Course.load(a.course)
-    cfg = EnvConfig(speed_cap=a.speed_cap)
+    stages = [float(x) for x in a.curriculum.split(",")] if a.curriculum else [a.speed_cap]
+    stage, stage_start = 0, 1
+    cfg = EnvConfig(speed_cap=stages[0], crash_penalty=a.crash_penalty)
     env = RaceEnv(a.envs, course, cfg=cfg, device="cuda", compile=not a.no_compile, seed=a.seed)
-    ac = ActorCritic().to(dev)
+    ac = ActorCritic(min_std=a.min_std).to(dev)
+    best_score = -1.0
     opt = torch.optim.Adam(ac.parameters(), lr=a.lr)
     out = Path(a.runs) / f"{datetime.now():%Y-%m-%d_%H%M%S}{'_' + a.label if a.label else ''}"
     out.mkdir(parents=True)
@@ -90,7 +96,7 @@ def train(a) -> Path:
     metrics = open(out / "metrics.csv", "w", newline="")
     mw = csv.writer(metrics)
     mw.writerow(["iter", "samples", "sec", "reward", "ep_return", "gates_per_ep", "ep_seconds", "crash_frac",
-                 "gates_per_s", "v_loss", "kl", "lr", "std"])
+                 "gates_per_s", "v_loss", "kl", "lr", "std", "speed_cap"])
 
     T, N = a.horizon, a.envs
     obs_b = torch.zeros(T, N, OBS_DIM, device=dev)
@@ -167,13 +173,25 @@ def train(a) -> Path:
         row = [it, samples, round(sec, 1), round(rew_b.mean().item(), 4), round(avg("return"), 3),
                round(avg("gates"), 3), round(avg("seconds"), 2), round(avg("crash_frac"), 3),
                round(gates_passed / (T * N * 0.01), 4), round(sum(vls) / len(vls), 4),
-               round(sum(kls) / len(kls), 5), opt.param_groups[0]["lr"], round(ac.log_std.exp().mean().item(), 3)]
+               round(sum(kls) / len(kls), 5), opt.param_groups[0]["lr"], round(ac.log_std.exp().mean().item(), 3),
+               cfg.speed_cap]
         mw.writerow(row)
         metrics.flush()
         if it % a.print_every == 0 or it == 1:
             print(f"it {it:4d}  {samples / 1e6:7.1f}M  {sec:6.0f}s  ep_ret {row[4]:7.2f}  gates/ep {row[5]:5.2f}  "
-                  f"ep {row[6]:5.2f}s  crash {row[7]:.2f}  gates/s/drone {row[8]:.3f}  kl {row[10]:.4f}  std {row[12]}",
-                  flush=True)
+                  f"ep {row[6]:5.2f}s  crash {row[7]:.2f}  gates/s/drone {row[8]:.3f}  kl {row[10]:.4f}  std {row[12]}"
+                  f"  cap {cfg.speed_cap:g}", flush=True)
+        # best policy: gate rate discounted by crashes, at the final (uncapped) stage or the last one
+        crash = row[7] if row[7] == row[7] else 1.0
+        score = row[8] * (1 - crash)
+        if stage == len(stages) - 1 and score > best_score:
+            best_score = score
+            torch.save({"model": ac.state_dict(), "iter": it, "samples": samples, "score": score}, out / "policy_best.pt")
+        # speed curriculum: move on once the current cap is flown without many crashes
+        if (stage < len(stages) - 1 and it - stage_start >= a.stage_min_iters and crash < a.stage_crash):
+            stage, stage_start = stage + 1, it
+            cfg.speed_cap = stages[stage]
+            print(f"--- curriculum: speed cap {cfg.speed_cap:g} m/s from iter {it}", flush=True)
         if it % a.save_every == 0 or it == a.iters:
             torch.save({"model": ac.state_dict(), "iter": it, "samples": samples}, out / f"policy_{it:05d}.pt")
             torch.save({"model": ac.state_dict(), "iter": it, "samples": samples}, out / "policy_last.pt")
@@ -196,7 +214,13 @@ def main(argv=None) -> None:
     p.add_argument("--vf-coef", type=float, default=1.0)
     p.add_argument("--ent-coef", type=float, default=0.0)
     p.add_argument("--target-kl", type=float, default=0.01)
-    p.add_argument("--speed-cap", type=float, default=0.0)
+    p.add_argument("--speed-cap", type=float, default=0.0, help="fixed speed cap (m/s) when --curriculum is empty")
+    p.add_argument("--curriculum", default="2.5,3.5,4.5,6,0",
+                   help="speed caps in m/s, one stage each; 0 = no cap. Empty: use --speed-cap")
+    p.add_argument("--stage-min-iters", type=int, default=100)
+    p.add_argument("--stage-crash", type=float, default=0.35, help="advance when the crash fraction is below this")
+    p.add_argument("--crash-penalty", type=float, default=10.0)
+    p.add_argument("--min-std", type=float, default=0.05)
     p.add_argument("--no-compile", action="store_true")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--runs", default="runs")

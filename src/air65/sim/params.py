@@ -52,6 +52,7 @@ class DroneParams:
     mass_kg: float = 0.0256                      # 17.3 g drone + 8.3 g LAVA 300 mAh (+ receiver/dot later)
     inertia: tuple[float, float, float] = (1.4e-5, 1.4e-5, 2.2e-5)   # kg m^2, guess
     arm_m: float = 0.023                         # motor offset along x and y (65 mm diagonal)
+    camera_tilt_deg: float = 30.0                # up from the body x axis (canopy adjusts 25-50 deg)
     props_out: bool = True                       # = Betaflight yaw_motors_reversed ON (Air65 stock)
     # motors and props
     thrust_max_n: float = 0.22                   # per motor at full output and v_ref
