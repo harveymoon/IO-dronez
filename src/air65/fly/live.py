@@ -46,11 +46,11 @@ def _kill_key() -> bool:
 
 def run_live(course: Course, policy: str, detector: str, link, video: VideoSource, log=None,
              pcfg: PilotConfig | None = None, cam: CameraModel | None = None, max_s: float = 60.0,
-             vbat_box: dict | None = None, verbose: bool = True) -> dict:
+             vbat_box: dict | None = None, verbose: bool = True, ecfg=None) -> dict:
     from ..vision.detector import Detector
     cam = cam or CameraModel()
     det = Detector(detector)
-    pilot = Pilot(course, policy, cam, cfg=pcfg)
+    pilot = Pilot(course, policy, cam, cfg=pcfg, ecfg=ecfg)
     q: queue.Queue = queue.Queue()
     t0 = now_ns()
     det_ms = deque(maxlen=600)

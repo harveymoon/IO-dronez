@@ -76,3 +76,21 @@ class CameraModel:
     def to_dict(self) -> dict:
         return {k: getattr(self, k) for k in ("width", "height", "fx", "fy", "cx", "cy", "k", "tilt_deg",
                                               "offset_body", "max_angle_deg")}
+
+    def save(self, path, **extra) -> None:
+        """JSON: the model plus anything about how it was measured (rms, frames, date)."""
+        import json
+        from pathlib import Path
+        d = self.to_dict()
+        d["k"], d["offset_body"] = list(d["k"]), list(d["offset_body"])
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_text(json.dumps({**d, "measured": extra}, indent=2))
+
+    @classmethod
+    def load(cls, path) -> "CameraModel":
+        import json
+        from pathlib import Path
+        d = json.loads(Path(path).read_text())
+        d.pop("measured", None)
+        d["k"], d["offset_body"] = tuple(d["k"]), tuple(d["offset_body"])
+        return cls(**d)

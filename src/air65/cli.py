@@ -1,4 +1,4 @@
-"""air65 command line: Stage 1 bring-up tools.
+"""air65 command line.
 
   air65 ports                         list COM ports
   air65 joystick                      show live joystick axes (to work out the stick map)
@@ -7,6 +7,10 @@
   air65 record --video uvc [--port COM5 --joystick 0]   log a flight (video, sticks, telemetry)
   air65 latency-flash --video uvc --method dtr --flash-port COM7    glass-to-glass delay
   air65 latency-osd --video uvc --port COM5                         stick-to-video delay (disarmed)
+  air65 calib-lens --video kepyur --mhz 5800 --preview             fit the lens (checkerboard)
+  air65 calib-mount --video kepyur --mhz 5800 --detector D.pt      camera tilt, drone on the pad
+  air65 fly --sim --policy P.pt --detector D.pt                    autonomous flight, real-time sim
+  air65 fly --port COM5 --video kepyur --mhz 5800 --policy P.pt --detector D.pt   the real thing
 """
 
 from __future__ import annotations
@@ -325,11 +329,14 @@ def cmd_fly(a) -> None:
     from .course import Course
     from .fly.live import run_live
     from .estimator.camera import CameraModel
+    from .estimator.eskf import EstimatorConfig
     from .fly.pilot import PilotConfig
     from .log import FlightLog
     set_timer_resolution_1ms()
     course = Course.load(a.course)
+    cam = CameraModel() if a.sim else load_camera(a.camera)   # the sim renders with the placeholder model
     meta = {"command": " ".join(sys.argv), "course": a.course, "policy": a.policy, "detector": a.detector,
+            "camera": cam.to_dict(),
             "sim": a.sim, "port": a.port, "video": None if a.sim else a.video, "laps": a.laps, "notes": a.notes}
     log = FlightLog(a.logs, a.label or ("fly-sim" if a.sim else "fly"), meta)
     vbat = {"v": 4.2}
@@ -357,7 +364,8 @@ def cmd_fly(a) -> None:
         if a.sim:
             vbat = _LiveVbat(rig)
         res = run_live(course, a.policy, a.detector, link, src, log, PilotConfig(laps=a.laps), max_s=a.max_seconds,
-                       vbat_box=vbat)
+                       vbat_box=vbat, cam=cam,
+                       ecfg=EstimatorConfig(video_delay_s=a.video_delay_ms / 1000, stick_delay_s=a.stick_delay_ms / 1000))
     finally:
         link.close()
         src.stop()
@@ -365,6 +373,25 @@ def cmd_fly(a) -> None:
         res.update({f"sim_{k}": v for k, v in rig.truth.items()})
     log.close(**{k: v for k, v in res.items() if k != "events"})
     print(json.dumps({k: v for k, v in res.items() if k != "events"}, indent=2))
+
+
+def cmd_calib_lens(a) -> None:
+    from .calib import cmd_calib_lens as run
+    a.out_exists = Path(a.out).exists()
+    run(a, make_video, first_frame)
+
+
+def cmd_calib_mount(a) -> None:
+    from .calib import cmd_calib_mount as run
+    run(a, make_video, first_frame)
+
+
+def load_camera(path: str | None):
+    from .estimator.camera import CameraModel
+    if path and Path(path).exists():
+        return CameraModel.load(path)
+    print(f"camera file {path} not found: using the placeholder camera model (run calib-lens / calib-mount)")
+    return CameraModel()
 
 
 # ---- main -------------------------------------------------------------------------------------
@@ -393,6 +420,9 @@ def main(argv=None) -> None:
     add_video_args(s)
     add_link_args(s, required=False)
     s.add_argument("--sim", action="store_true", help="no hardware: a real-time simulator plays the drone and camera")
+    s.add_argument("--camera", default="cameras/air65.json", help="camera file from calib-lens / calib-mount")
+    s.add_argument("--video-delay-ms", type=float, default=35.0, help="capture to arrival at the PC (latency-flash)")
+    s.add_argument("--stick-delay-ms", type=float, default=25.0, help="stick sent to motors responding (latency-osd minus video)")
     s.add_argument("--policy", required=True)
     s.add_argument("--detector", required=True)
     s.add_argument("--course", default="courses/oval-4.json")
@@ -403,6 +433,25 @@ def main(argv=None) -> None:
     s.add_argument("--label", default="")
     s.add_argument("--notes", default="")
     s.set_defaults(fn=cmd_fly)
+
+    s = sub.add_parser("calib-lens", help="fit the fisheye lens from a checkerboard waved in front of the drone")
+    add_video_args(s)
+    s.add_argument("--cols", type=int, default=9, help="inner corners across")
+    s.add_argument("--rows", type=int, default=6, help="inner corners down")
+    s.add_argument("--square", type=float, default=0.025, help="square size, metres")
+    s.add_argument("--views", type=int, default=40)
+    s.add_argument("--out", default="cameras/air65.json")
+    s.add_argument("--preview", action="store_true")
+    s.set_defaults(fn=cmd_calib_lens)
+
+    s = sub.add_parser("calib-mount", help="measure the camera tilt with the drone on the start pad")
+    add_video_args(s)
+    s.add_argument("--camera", default="cameras/air65.json")
+    s.add_argument("--detector", required=True)
+    s.add_argument("--course", default="courses/oval-4.json")
+    s.add_argument("--frames", type=int, default=60)
+    s.add_argument("--dry-run", action="store_true", help="report only, don't update the camera file")
+    s.set_defaults(fn=cmd_calib_mount)
 
     s = sub.add_parser("record", help="log a flight: video, sticks sent, telemetry")
     add_video_args(s)
