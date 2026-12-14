@@ -46,7 +46,8 @@ def _kill_key() -> bool:
 
 def run_live(course: Course, policy: str, detector: str, link, video: VideoSource, log=None,
              pcfg: PilotConfig | None = None, cam: CameraModel | None = None, max_s: float = 60.0,
-             vbat_box: dict | None = None, verbose: bool = True, ecfg=None) -> dict:
+             vbat_box: dict | None = None, verbose: bool = True, ecfg=None, time_scale: float = 1.0) -> dict:
+    """time_scale < 1 only with the slow-motion sim rig: pilot time = wall time x time_scale."""
     from ..vision.detector import Detector
     cam = cam or CameraModel()
     det = Detector(detector)
@@ -59,7 +60,7 @@ def run_live(course: Course, policy: str, detector: str, link, video: VideoSourc
     def on_frame(f):
         d = det(f.image)
         det_ms.append(det.last_ms)
-        ta = (f.t_ns - t0) / 1e9
+        ta = (f.t_ns - t0) / 1e9 * time_scale
         q.put((ta, d[:, :3]))
         if det_log:
             det_log.row(round(ta, 4), len(d), round(det.last_ms, 2),
@@ -69,14 +70,14 @@ def run_live(course: Course, policy: str, detector: str, link, video: VideoSourc
     vbat_box = vbat_box if vbat_box is not None else {"v": 4.2}
     p_log = log.stream("pilot", ["t_s", "t_ns", "phase", "armed", "roll", "pitch", "yaw", "thr", "x", "y", "z", "vx", "vy", "vz",
                                  "sigma_m", "next_gate", "laps", "v_bat", "since_fix_s", "overruns"]) if log else None
-    ticker = Ticker(100.0)
+    ticker = Ticker(100.0 * time_scale)
     t = 0.0
     pilot.start(0.0, vbat_box["v"])
     killed = ""
     try:
         while True:
             ticker.wait()
-            t = (now_ns() - t0) / 1e9
+            t = (now_ns() - t0) / 1e9 * time_scale
             while True:
                 try:
                     ta, d = q.get_nowait()
@@ -95,7 +96,7 @@ def run_live(course: Course, policy: str, detector: str, link, video: VideoSourc
                 link.disarm("disarm: pilot")
             if p_log:
                 x = pilot.est.x
-                p_log.row(round(t, 3), t0 + int(t * 1e9), pilot.phase, int(armed), *np.round(sticks, 3), *np.round(x.p, 3), *np.round(x.v, 3),
+                p_log.row(round(t, 3), t0 + int(t / time_scale * 1e9), pilot.phase, int(armed), *np.round(sticks, 3), *np.round(x.p, 3), *np.round(x.v, 3),
                           round(math.sqrt(max(np.trace(x.P[0:3, 0:3]), 0)), 3), pilot.gates.next, len(pilot.lap_times),
                           round(vbat_box["v"], 2), round(t - pilot.t_fix, 3), ticker.overruns)
             if pilot.phase == DONE and t - pilot.t_phase > 0.5:

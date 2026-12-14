@@ -43,7 +43,7 @@ class _Shared:
         self.shm = shared_memory.SharedMemory(create=True, size=FRAME_SLOTS * W * H * 3)
 
 
-def _drone_main(sh: _Shared, course_path: str, seed: int, link_delay_ms: float) -> None:
+def _drone_main(sh: _Shared, course_path: str, seed: int, link_delay_ms: float, scale: float) -> None:
     import torch
     from ..course import Course
     from ..sim.gates import GateTracker
@@ -62,7 +62,7 @@ def _drone_main(sh: _Shared, course_path: str, seed: int, link_delay_ms: float) 
     gates = GateTracker(course, 1, "cpu")
     gates.reset()
     sim.step(torch.zeros(1, 4))                   # warm up
-    tick = Ticker(100.0)
+    tick = Ticker(100.0 * scale)        # scale < 1: slow motion (sim time = wall time x scale)
     k = 0
     sh.ready.set()
     while not sh.stop.is_set():
@@ -85,7 +85,7 @@ def _drone_main(sh: _Shared, course_path: str, seed: int, link_delay_ms: float) 
         k += 1
 
 
-def _camera_main(sh: _Shared, course_path: str, seed: int, video_delay_s: float, cam_dict: dict) -> None:
+def _camera_main(sh: _Shared, course_path: str, seed: int, video_delay_s: float, cam_dict: dict, scale: float) -> None:
     import cv2
     import torch
     from ..course import Course
@@ -96,6 +96,7 @@ def _camera_main(sh: _Shared, course_path: str, seed: int, video_delay_s: float,
     from ..vision.detector import IN_H, IN_W
     from ..vision.render import RenderConfig, Renderer, course_scene
     set_timer_resolution_1ms()
+    torch.set_num_threads(1)
     course = Course.load(course_path)
     cam = CameraModel(**cam_dict)
     sc_ = IN_W / W
@@ -105,34 +106,39 @@ def _camera_main(sh: _Shared, course_path: str, seed: int, video_delay_s: float,
     K = {"fx": cam.fx * sc_, "fy": cam.fy * sc_, "cx": (cam.cx + 0.5) * sc_ - 0.5, "cy": (cam.cy + 0.5) * sc_ - 0.5,
          "k1": cam.k[0], "k2": cam.k[1]}
     buf = np.ndarray((FRAME_SLOTS, H, W, 3), np.uint8, buffer=sh.shm.buf)
-    period = int(1e9 / 59.94)
-    delay = int(video_delay_s * 1e9)
+    period = int(1e9 / (59.94 * scale))
+    delay = int(video_delay_s * 1e9 / scale)
     sh.ready.wait()
     t_cap = now_ns() + period
     slot = 0
+    in_flight: list[tuple[int, int]] = []          # (arrival ns, slot): frames on their way, like a real link
     while not sh.stop.is_set():
-        while now_ns() < t_cap and not sh.stop.is_set():      # capture moment
+        nxt = min([t_cap] + [t for t, _ in in_flight])
+        while now_ns() < nxt and not sh.stop.is_set():
             time.sleep(0.0005)
-        pose = _pose_at(sh, t_cap)
-        if pose is None:
-            t_cap += period
+        now = now_ns()
+        # deliver what has arrived
+        for item in [x for x in in_flight if x[0] <= now]:
+            in_flight.remove(item)
+            try:
+                sh.frames.put_nowait((item[1], now, item[0] - delay))
+            except queue.Full:
+                pass                                # the pilot fell behind: frame dropped
+        if now < t_cap:
             continue
-        p, q = pose
-        R = quat_to_mat(torch.tensor(q)).numpy()
-        sc = course_scene(course, (p + R @ cam.t_body_cam)[None], (R @ cam.R_body_cam)[None])
-        r = ren.render(sc, K=ren.sample_intrinsics(1, fixed=K), textures=tex)
-        img = (art(r["image"])[0].flip(0).permute(1, 2, 0) * 255).to(torch.uint8).cpu().numpy()
-        buf[slot] = cv2.resize(img, (W, H), interpolation=cv2.INTER_LINEAR)
-        t_arr = t_cap + delay
-        while now_ns() < t_arr and not sh.stop.is_set():
-            time.sleep(0.0005)
-        try:
-            sh.frames.put_nowait((slot, now_ns(), t_cap))
+        # capture: render from the pose at the capture moment
+        pose = _pose_at(sh, t_cap)
+        if pose is not None:
+            p, q = pose
+            R = quat_to_mat(torch.tensor(q)).numpy()
+            sc = course_scene(course, (p + R @ cam.t_body_cam)[None], (R @ cam.R_body_cam)[None])
+            r = ren.render(sc, K=ren.sample_intrinsics(1, fixed=K), textures=tex)
+            img = (art(r["image"])[0].flip(0).permute(1, 2, 0) * 255).to(torch.uint8).cpu().numpy()
+            buf[slot] = cv2.resize(img, (W, H), interpolation=cv2.INTER_LINEAR)
+            in_flight.append((t_cap + delay, slot))
             slot = (slot + 1) % FRAME_SLOTS
-        except queue.Full:
-            pass                                               # the pilot fell behind: frame dropped
         t_cap += period
-        if now_ns() > t_cap + period:                          # we fell behind: skip to now
+        if now_ns() > t_cap + period:               # rendering fell behind: skip to now
             t_cap = now_ns() + period // 4
 
 
@@ -158,13 +164,14 @@ class RigLink:
     """The pilot's link to the simulated drone (same methods the ElrsLink has)."""
 
     def __init__(self, course_path: str, seed: int = 0, link_delay_ms: float = 25.0, video_delay_s: float = 0.035,
-                 cam_dict: dict | None = None) -> None:
+                 cam_dict: dict | None = None, scale: float = 1.0) -> None:
+        """scale < 1 runs the rig in slow motion (the pilot must use the same time scale)."""
         from ..estimator.camera import CameraModel
         self.sh = _Shared()
         cam_dict = cam_dict or CameraModel().to_dict()
-        self.procs = [mp.Process(target=_drone_main, args=(self.sh, course_path, seed, link_delay_ms), daemon=True,
+        self.procs = [mp.Process(target=_drone_main, args=(self.sh, course_path, seed, link_delay_ms, scale), daemon=True,
                                  name="rig-drone"),
-                      mp.Process(target=_camera_main, args=(self.sh, course_path, seed, video_delay_s, cam_dict),
+                      mp.Process(target=_camera_main, args=(self.sh, course_path, seed, video_delay_s, cam_dict, scale),
                                  daemon=True, name="rig-camera")]
         self.status = {}
 

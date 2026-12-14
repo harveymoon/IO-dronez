@@ -343,7 +343,7 @@ def cmd_fly(a) -> None:
     vbat = {"v": 4.2}
     if a.sim:
         from .fly.rigproc import RigCamera, RigLink
-        rig = RigLink(a.course, seed=a.seed)
+        rig = RigLink(a.course, seed=a.seed, scale=a.time_scale)
         link, src = rig, RigCamera(rig)
     else:
         if not a.port:
@@ -365,7 +365,7 @@ def cmd_fly(a) -> None:
         if a.sim:
             vbat = _LiveVbat(rig)
         res = run_live(course, a.policy, a.detector, link, src, log, PilotConfig(laps=a.laps), max_s=a.max_seconds,
-                       vbat_box=vbat, cam=cam,
+                       vbat_box=vbat, cam=cam, time_scale=a.time_scale if a.sim else 1.0,
                        ecfg=EstimatorConfig(video_delay_s=a.video_delay_ms / 1000, stick_delay_s=a.stick_delay_ms / 1000))
     finally:
         link.close()
@@ -431,6 +431,7 @@ def main(argv=None) -> None:
     add_link_args(s, required=False)
     s.add_argument("--sim", action="store_true", help="no hardware: a real-time simulator plays the drone and camera")
     s.add_argument("--camera", default="cameras/air65.json", help="camera file from calib-lens / calib-mount")
+    s.add_argument("--time-scale", type=float, default=1.0, help="--sim only: run in slow motion (0.5 = half speed)")
     s.add_argument("--video-delay-ms", type=float, default=35.0, help="capture to arrival at the PC (latency-flash)")
     s.add_argument("--stick-delay-ms", type=float, default=25.0, help="stick sent to motors responding (latency-osd minus video)")
     s.add_argument("--policy", required=True)
