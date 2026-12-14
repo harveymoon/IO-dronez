@@ -1,0 +1,70 @@
+{
+  "name": "oval-4",
+  "gates": [
+    {
+      "id": 0,
+      "position": [
+        0.0,
+        -1.0,
+        -1.0
+      ],
+      "yaw_deg": 0.0,
+      "shape": "board-v0",
+      "measured": ""
+    },
+    {
+      "id": 1,
+      "position": [
+        2.0,
+        0.0,
+        -1.0
+      ],
+      "yaw_deg": 90.0,
+      "shape": "board-v0",
+      "measured": ""
+    },
+    {
+      "id": 2,
+      "position": [
+        0.0,
+        1.0,
+        -1.0
+      ],
+      "yaw_deg": 180.0,
+      "shape": "board-v0",
+      "measured": ""
+    },
+    {
+      "id": 3,
+      "position": [
+        -2.0,
+        0.0,
+        -1.0
+      ],
+      "yaw_deg": 270.0,
+      "shape": "board-v0",
+      "measured": ""
+    }
+  ],
+  "shapes": {
+    "board-v0": {
+      "name": "board-v0",
+      "inner_w": 0.4,
+      "inner_h": 0.4,
+      "outer_w": 0.7,
+      "outer_h": 0.7,
+      "thickness": 0.005
+    }
+  },
+  "laps": 10,
+  "start": {
+    "position": [
+      -1.0,
+      -1.0,
+      0.0
+    ],
+    "yaw_deg": 0.0
+  },
+  "notes": "synthetic placeholder layout",
+  "version": 1
+}
