@@ -22,6 +22,7 @@ import torch
 from ..course import Course
 from ..sim.env import EnvConfig, RaceEnv
 from ..sim.quad import quat_to_mat
+from ..vision.corners import corner_types
 from .camera import CameraModel
 from .eskf import EstimatorConfig, GateEstimator
 
@@ -104,7 +105,7 @@ def detections(cam: CameraModel, corners: np.ndarray, pos, R, noise: DetectorNoi
     if rng.random() < noise.lost_frame_prob:
         return np.zeros((0, 3))
     uv, vis = cam.project(corners, pos, R)
-    cls = (np.arange(len(corners)) % per_gate)[vis].astype(float)
+    cls = corner_types(uv.reshape(-1, 8, 2))[0].reshape(-1)[vis].astype(float)   # as the camera sees them
     uv = uv[vis]
     keep = rng.random(len(uv)) >= noise.miss_prob
     uv, cls = uv[keep] + rng.normal(0, noise.sigma_px, (int(keep.sum()), 2)), cls[keep]
@@ -119,8 +120,57 @@ def detections(cam: CameraModel, corners: np.ndarray, pos, R, noise: DetectorNoi
     return out
 
 
+class RenderedDetections:
+    """Detections from the real detector on rendered frames: for each video frame the course is
+    rendered from the true camera pose (fixed room textures, the camera model's own lens), analog
+    artefacts are added, and the trained detector runs on the result."""
+
+    def __init__(self, detector_path: str, course: Course, cam: CameraModel, seed: int = 0, thresh: float = 0.3,
+                 strength: float = 1.0, batch: int = 32) -> None:
+        from ..vision.artefacts import AnalogArtefacts
+        from ..vision.detector import IN_H, IN_W, Detector, decode, preprocess
+        from ..vision.render import Renderer
+        self.det = Detector(detector_path, half=False, thresh=thresh)
+        self.ren = Renderer(seed=seed)
+        self.art = AnalogArtefacts(seed=seed, width=IN_W, height=IN_H, strength=strength)
+        self.course, self.cam, self.batch = course, cam, batch
+        self.size = (IN_W, IN_H)
+        self._decode, self._pre = decode, preprocess
+        tex, tile = self.ren._textures(1)
+        self.tex = (tex, tile)
+        self.K = {"fx": cam.fx, "fy": cam.fy, "cx": cam.cx, "cy": cam.cy, "k1": cam.k[0], "k2": cam.k[1]}
+        self.ms_per_frame = 0.0
+
+    @torch.no_grad()
+    def __call__(self, poses: list[tuple[np.ndarray, np.ndarray]]) -> list[np.ndarray]:
+        import time as _t
+        import torch.nn.functional as F
+        from ..vision.render import course_scene
+        out, det_s = [], 0.0
+        for i in range(0, len(poses), self.batch):
+            chunk = poses[i:i + self.batch]
+            B = len(chunk)
+            cam_pos = np.array([p + R @ self.cam.t_body_cam for p, R in chunk])
+            R_wc = np.array([R @ self.cam.R_body_cam for _, R in chunk])
+            sc = course_scene(self.course, cam_pos, R_wc)
+            tex = (self.tex[0].expand(B, -1, -1, -1, -1), self.tex[1].expand(B, -1))
+            r = self.ren.render(sc, K=self.ren.sample_intrinsics(B, fixed=self.K), textures=tex)
+            img = self.art(F.interpolate(r["image"], size=self.size[::-1], mode="area"))
+            torch.cuda.synchronize()
+            t0 = _t.perf_counter()
+            hm, off = self.det.net(self._pre(img))
+            dets = self._decode(hm, off, (self.cam.width, self.cam.height), self.det.thresh)
+            torch.cuda.synchronize()
+            det_s += _t.perf_counter() - t0
+            out += [d[:, :3] for d in dets]
+        self.ms_per_frame = det_s / max(len(poses), 1) * 1000
+        return out
+
+
 def run(tr: dict, course: Course, cam: CameraModel, noise: DetectorNoise, ecfg: EstimatorConfig, seed: int,
-        init_err_m: float = 0.03) -> dict:
+        init_err_m: float = 0.03, rendered: RenderedDetections | None = None) -> dict:
+    """rendered: take detections from the real detector on rendered frames instead of the
+    synthetic noise model (noise.video_delay_s still sets the delay)."""
     rng = np.random.default_rng(seed)
     corners = np.array([course.corners_world(g) for g in course.gates])
     est = GateEstimator(corners, cam, cfg=ecfg)
@@ -129,6 +179,7 @@ def run(tr: dict, course: Course, cam: CameraModel, noise: DetectorNoise, ecfg: 
              motor=est._collective(tr["sticks"][0][3], tr["v_bat"][0]))
     ts = tr["t"]
     frame_t = np.arange(0.0, ts[-1], FRAME_DT) + rng.uniform(0, FRAME_DT)
+    pre = rendered([interp_pose(tr, tc) for tc in frame_t]) if rendered is not None else None
     fi = 0
     err_p, err_v, err_a, k_hist, seen = [], [], [], [], []
     used = total = 0
@@ -138,7 +189,7 @@ def run(tr: dict, course: Course, cam: CameraModel, noise: DetectorNoise, ecfg: 
         while fi < len(frame_t) and frame_t[fi] + noise.video_delay_s <= t:
             tc = frame_t[fi]
             p_true, R_true = interp_pose(tr, tc)
-            det = detections(cam, corners.reshape(-1, 3), p_true, R_true, noise, rng)
+            det = pre[fi] if pre is not None else detections(cam, corners.reshape(-1, 3), p_true, R_true, noise, rng)
             res = est.frame(tc + noise.video_delay_s, det)
             total += 1
             used += int(res.used)
@@ -172,11 +223,16 @@ def main(argv=None) -> None:
     ap.add_argument("--course", default="courses/oval-4.json")
     ap.add_argument("--seconds", type=float, default=20)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--detector", help="detector checkpoint: render every frame and use the real detector")
     ap.add_argument("--out", help="write the full result (with error series) to this JSON file")
     a = ap.parse_args(argv)
     course = Course.load(a.course)
     tr = fly(a.policy, course, a.seconds, a.seed)
-    res = run(tr, course, CameraModel(), DetectorNoise(), EstimatorConfig(), a.seed)
+    cam = CameraModel()
+    rd = RenderedDetections(a.detector, course, cam, seed=a.seed) if a.detector else None
+    res = run(tr, course, cam, DetectorNoise(), EstimatorConfig(), a.seed, rendered=rd)
+    if rd is not None:
+        res["detector_ms_per_frame_batched"] = round(rd.ms_per_frame, 2)
     if a.out:
         with open(a.out, "w") as f:
             json.dump(res, f)

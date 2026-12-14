@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ..sim.params import DroneParams
+from ..vision.corners import corner_types
 from .camera import CameraModel
 
 
@@ -102,7 +103,8 @@ class GateEstimator:
         cw = np.asarray(corners_world, dtype=np.float64)
         self.per_gate = cw.shape[1] if cw.ndim == 3 else 1
         self.corners = cw.reshape(-1, 3)
-        self.corner_cls = np.arange(len(self.corners)) % self.per_gate   # corner type: index within its gate
+        if self.per_gate != 8:
+            raise ValueError("corners_world must be (G, 8, 3): 4 inner then 4 outer corners per gate")
         self.cam, self.p, self.cfg = camera, params or DroneParams(), cfg or EstimatorConfig()
         p = self.p
         self.center = np.radians(p.rates.center_dps)
@@ -265,7 +267,7 @@ class GateEstimator:
         c = self.cfg
         pairs = []
         for di in range(len(det)):
-            ok = (cls == det[di, 2]) if det[di, 2] >= 0 else np.ones(len(cls), bool)
+            ok = ((cls[:, 0] == det[di, 2]) | (cls[:, 1] == det[di, 2])) if det[di, 2] >= 0 else np.ones(len(cls), bool)
             idx = np.nonzero(ok)[0]
             if len(idx) == 0:
                 continue
@@ -292,7 +294,7 @@ class GateEstimator:
         for d in det:
             if d[2] < 0:
                 continue
-            idx = np.nonzero(cls == d[2])[0]
+            idx = np.nonzero((cls[:, 0] == d[2]) | (cls[:, 1] == d[2]))[0]
             if len(idx) == 0:
                 continue
             off = d[:2] - base[idx]
@@ -328,7 +330,9 @@ class GateEstimator:
         if len(cand) == 0:
             return x, UpdateResult(t_cap, len(det), 0, False)
         base = uv[cand]
-        cls = self.corner_cls[cand]
+        # corner types as the camera would see them from the predicted pose (see vision.corners)
+        types, alts = corner_types(uv.reshape(-1, 8, 2))
+        cls = np.stack([types.reshape(-1), alts.reshape(-1)], axis=1)[cand]
         H_all = self._jacobian(x, cand, base)
         # pass 1: each corner's search radius from its predicted uncertainty
         radius = np.empty(len(cand))
