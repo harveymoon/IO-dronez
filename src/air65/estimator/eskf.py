@@ -168,6 +168,10 @@ class GateEstimator:
         y.p = x.p + x.v * dt + 0.5 * a * dt * dt
         y.v = x.v + a * dt
         y.R = x.R @ so3_exp(0.5 * (x.w + y.w) * dt)
+        if y.p[2] > 0:                       # the floor holds it up (z down, floor at 0)
+            y.p[2] = 0.0
+            y.v[2] = min(y.v[2], 0.0)
+            y.v[:2] *= 0.5 ** (dt / 0.05)
         # error-state transition
         F = np.eye(10)
         F[0:3, 3:6] = np.eye(3) * dt
@@ -190,6 +194,12 @@ class GateEstimator:
         pitch, yaw in -1..1, throttle 0..1) and v_bat the latest battery voltage. The filter first
         moves to time t with the sticks that were in effect (sent `stick_delay` earlier), then
         records the new ones. Returns the current (delay-compensated) state estimate."""
+        self.advance(t, v_bat)
+        self.record(t, sticks_sent)
+        return self.x
+
+    def advance(self, t: float, v_bat: float) -> Nominal:
+        """Move the estimate to time t with the sticks in effect (the first half of `step`)."""
         dt = t - self.x.t
         if dt > 0:
             used = self._delayed_sticks(self.x.t)
@@ -197,10 +207,13 @@ class GateEstimator:
             self.history.append((self.x.copy(), used, v_bat, dt))
             while self.history and self.history[0][0].t < t - self.cfg.history_s:
                 self.history.popleft()
+        return self.x
+
+    def record(self, t: float, sticks_sent) -> None:
+        """The sticks sent at time t (the second half of `step`)."""
         self.sticks_sent.append((t, np.asarray(sticks_sent, dtype=np.float64)))
         while self.sticks_sent and self.sticks_sent[0][0] < t - self.cfg.history_s - self.cfg.stick_delay_s - 0.05:
             self.sticks_sent.popleft()
-        return self.x
 
     def frame(self, t_arrival: float, detections: np.ndarray) -> UpdateResult:
         """A video frame's corner detections arriving at t_arrival: (n, 2) pixels, or (n, 3) with

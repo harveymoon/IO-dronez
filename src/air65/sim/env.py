@@ -39,6 +39,11 @@ class EnvConfig:
     obs_pos_noise_m: float = 0.03
     obs_vel_noise: float = 0.10
     obs_att_noise_deg: float = 1.5
+    # slowly varying errors, like the estimator's (Ornstein-Uhlenbeck: sigma, time constant)
+    obs_bias_pos_m: float = 0.05
+    obs_bias_vel: float = 0.25
+    obs_bias_att_deg: float = 2.0
+    obs_bias_tau_s: float = 0.5
     # spawning in front of a random gate
     spawn_dist_m: tuple[float, float] = (0.8, 2.5)
     spawn_lateral_m: float = 0.5
@@ -52,6 +57,7 @@ class EnvConfig:
     # reward
     k_progress: float = 1.0
     gate_bonus: float = 2.0
+    centre_bonus: float = 1.0       # extra gate bonus fraction for a dead-centre pass (margin for estimate error)
     crash_penalty: float = 5.0
     k_smooth: float = 0.02
     k_rate: float = 0.0005
@@ -67,6 +73,9 @@ class RaceEnv:
         self.sim = QuadSim(n, params, device=device, compile=compile, seed=seed)
         self.p = self.sim.p
         self.gates = GateTracker(course, n, self.device)
+        self.bias = torch.zeros(n, 9, device=self.device)        # pos (3), vel (3), att (3) observation bias
+        self._bias_sig = torch.tensor([self.cfg.obs_bias_pos_m] * 3 + [self.cfg.obs_bias_vel] * 3
+                                      + [math.radians(self.cfg.obs_bias_att_deg)] * 3, device=self.device)
         c = torch.as_tensor(course.arrays()["centre"], device=self.device)
         m = self.cfg.room_margin_m
         self.room_lo = torch.stack([c[:, 0].min() - m, c[:, 1].min() - m, torch.tensor(-self.cfg.ceiling_m, device=self.device)])
@@ -112,20 +121,21 @@ class RaceEnv:
         self.act_hist[m, :, 3] = 2 * h - 1
         self.steps[m] = 0
         self.ep_return[m] = 0
+        self.bias[m] = torch.randn(k, 9, device=dev) * self._bias_sig
         return self.obs()
 
     def obs(self) -> torch.Tensor:
         cfg, s, dev = self.cfg, self.sim.s, self.device
         n = self.n
-        pos = s["pos"] + torch.randn(n, 3, device=dev) * cfg.obs_pos_noise_m
+        pos = s["pos"] + torch.randn(n, 3, device=dev) * cfg.obs_pos_noise_m + self.bias[:, 0:3]
         R = quat_to_mat(s["quat"])
-        d = torch.randn(n, 3, device=dev) * math.radians(cfg.obs_att_noise_deg)   # small-angle noise
+        d = torch.randn(n, 3, device=dev) * math.radians(cfg.obs_att_noise_deg) + self.bias[:, 6:9]  # small-angle
         skew = torch.zeros(n, 3, 3, device=dev)
         skew[:, 0, 1], skew[:, 0, 2], skew[:, 1, 2] = -d[:, 2], d[:, 1], -d[:, 0]
         skew = skew - skew.transpose(1, 2)
         Rn = R @ (torch.eye(3, device=dev) + skew)
         Rt = Rn.transpose(1, 2)
-        v_body = (Rt @ s["vel"][:, :, None])[:, :, 0] + torch.randn(n, 3, device=dev) * cfg.obs_vel_noise
+        v_body = (Rt @ (s["vel"] + self.bias[:, 3:6])[:, :, None])[:, :, 0] + torch.randn(n, 3, device=dev) * cfg.obs_vel_noise
         omega = s["gyro"] * (math.pi / 180) / 10.0
         corners = torch.stack([self.gates.next_gate_corners(0)[:, :4], self.gates.next_gate_corners(1)[:, :4]], 1)
         rel = corners.reshape(n, 8, 3) - pos[:, None, :]
@@ -156,7 +166,11 @@ class RaceEnv:
 
         smooth = (a - self.act_hist[:, 0]).pow(2).sum(1)
         rate = s["omega"].pow(2).sum(1)
-        reward = cfg.k_progress * progress + cfg.gate_bonus * passed.float() - cfg.k_smooth * smooth - cfg.k_rate * rate
+        bonus = cfg.gate_bonus * passed.float() * (1 + cfg.centre_bonus * (1 - self.gates.pass_offset.clamp(0, 1) ** 2))
+        reward = cfg.k_progress * progress + bonus - cfg.k_smooth * smooth - cfg.k_rate * rate
+        # the observation errors drift on
+        a_ = math.exp(-1 / (100 * cfg.obs_bias_tau_s))
+        self.bias = self.bias * a_ + math.sqrt(1 - a_ * a_) * torch.randn_like(self.bias) * self._bias_sig
         if cfg.speed_cap > 0:
             reward = reward - cfg.k_speed * (s["vel"].norm(dim=1) - cfg.speed_cap).clamp(min=0)
 

@@ -87,6 +87,9 @@ def train(a) -> Path:
     cfg = EnvConfig(speed_cap=stages[0], crash_penalty=a.crash_penalty)
     env = RaceEnv(a.envs, course, cfg=cfg, device="cuda", compile=not a.no_compile, seed=a.seed)
     ac = ActorCritic(min_std=a.min_std).to(dev)
+    if a.init:
+        ac.load_state_dict(torch.load(a.init, map_location=dev)["model"])
+        print(f"initialised from {a.init}")
     best_score = -1.0
     opt = torch.optim.Adam(ac.parameters(), lr=a.lr)
     out = Path(a.runs) / f"{datetime.now():%Y-%m-%d_%H%M%S}{'_' + a.label if a.label else ''}"
@@ -221,6 +224,7 @@ def main(argv=None) -> None:
                    help="speed caps in m/s, one stage each; 0 = no cap. Empty: use --speed-cap")
     p.add_argument("--stage-min-iters", type=int, default=100)
     p.add_argument("--stage-crash", type=float, default=0.35, help="advance when the crash fraction is below this")
+    p.add_argument("--init", help="start from this checkpoint (fine-tuning)")
     p.add_argument("--stage-gate-rate", type=float, default=0.4, help="... and gates per second per drone above this")
     p.add_argument("--crash-penalty", type=float, default=10.0)
     p.add_argument("--min-std", type=float, default=0.05)

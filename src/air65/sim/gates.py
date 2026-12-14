@@ -29,6 +29,7 @@ class GateTracker:
         self.offset = torch.zeros(n, self.g, 3, device=device)   # per-drone gate shift (randomisation)
         self.next = torch.zeros(n, dtype=torch.long, device=device)
         self.passed = torch.zeros(n, dtype=torch.long, device=device)   # gates passed this episode
+        self.pass_offset = torch.zeros(n, device=device)   # last pass: 0 = dead centre, 1 = at the margin
 
     def reset(self, mask: torch.Tensor | None = None, next_gate=0, jitter_m: float = 0.0) -> None:
         """jitter_m: each gate of each reset drone moves by up to this much (uniform, x/y/z)."""
@@ -68,6 +69,8 @@ class GateTracker:
         is_next = torch.nn.functional.one_hot(self.next, self.g).bool()
         good = crossed & in_open & forward & is_next
         passed_now = good.any(1)
+        r = torch.maximum(lat / self.half_w, vert / self.half_h)                 # (N, G)
+        self.pass_offset = torch.where(passed_now, (r * good).amax(1), self.pass_offset)
         # an opening crossed when it isn't the next gate is fine if it was well inside it (fly-through
         # of an earlier gate on the way round); only the board itself is a hit
         board = crossed & in_board & ~((lat <= self.half_w + 0.03) & (vert <= self.half_h + 0.03))

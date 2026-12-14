@@ -309,6 +309,64 @@ def cmd_latency_osd(a) -> None:
     print("this is link + flight controller + OSD + video; subtract glass-to-glass for the link part")
 
 
+class _LiveVbat(dict):
+    """vbat_box reading the simulated battery from the rig."""
+
+    def __init__(self, rig):
+        super().__init__()
+        self.rig = rig
+
+    def __getitem__(self, k):
+        return self.rig.v_bat
+
+
+def cmd_fly(a) -> None:
+    """Autonomous flight: the pilot (detector, estimator, takeoff, policy, landing) in real time."""
+    from .course import Course
+    from .fly.live import run_live
+    from .estimator.camera import CameraModel
+    from .fly.pilot import PilotConfig
+    from .log import FlightLog
+    set_timer_resolution_1ms()
+    course = Course.load(a.course)
+    meta = {"command": " ".join(sys.argv), "course": a.course, "policy": a.policy, "detector": a.detector,
+            "sim": a.sim, "port": a.port, "video": None if a.sim else a.video, "laps": a.laps, "notes": a.notes}
+    log = FlightLog(a.logs, a.label or ("fly-sim" if a.sim else "fly"), meta)
+    vbat = {"v": 4.2}
+    if a.sim:
+        from .fly.rigproc import RigCamera, RigLink
+        rig = RigLink(a.course, seed=a.seed)
+        link, src = rig, RigCamera(rig)
+    else:
+        if not a.port:
+            raise SystemExit("--port is needed (or --sim)")
+        on_sent, on_telem = log.link_hooks()
+
+        def telem(t_ns, ftype, payload, dec):
+            on_telem(t_ns, ftype, payload, dec)
+            if hasattr(dec, "volts") and dec.volts > 2.5:
+                vbat["v"] = dec.volts            # 1S pack: the cell voltage
+        link = make_link(a, on_sent=on_sent, on_telemetry=telem)
+        src = make_video(a)
+    log.record_video(src)
+    print(f"logging to {log.dir}   (Space / Esc / Ctrl+C: disarm)")
+    link.start()
+    src.start()
+    try:
+        first_frame(src)
+        if a.sim:
+            vbat = _LiveVbat(rig)
+        res = run_live(course, a.policy, a.detector, link, src, log, PilotConfig(laps=a.laps), max_s=a.max_seconds,
+                       vbat_box=vbat)
+    finally:
+        link.close()
+        src.stop()
+    if a.sim:
+        res.update({f"sim_{k}": v for k, v in rig.truth.items()})
+    log.close(**{k: v for k, v in res.items() if k != "events"})
+    print(json.dumps({k: v for k, v in res.items() if k != "events"}, indent=2))
+
+
 # ---- main -------------------------------------------------------------------------------------
 
 def main(argv=None) -> None:
@@ -330,6 +388,21 @@ def main(argv=None) -> None:
     add_video_args(s)
     s.add_argument("--no-preview", dest="preview", action="store_false")
     s.set_defaults(fn=cmd_video)
+
+    s = sub.add_parser("fly", help="autonomous flight (or --sim: the same in a real-time simulator)")
+    add_video_args(s)
+    add_link_args(s, required=False)
+    s.add_argument("--sim", action="store_true", help="no hardware: a real-time simulator plays the drone and camera")
+    s.add_argument("--policy", required=True)
+    s.add_argument("--detector", required=True)
+    s.add_argument("--course", default="courses/oval-4.json")
+    s.add_argument("--laps", type=int, default=3)
+    s.add_argument("--max-seconds", type=float, default=60)
+    s.add_argument("--seed", type=int, default=0)
+    s.add_argument("--logs", default="logs")
+    s.add_argument("--label", default="")
+    s.add_argument("--notes", default="")
+    s.set_defaults(fn=cmd_fly)
 
     s = sub.add_parser("record", help="log a flight: video, sticks sent, telemetry")
     add_video_args(s)
