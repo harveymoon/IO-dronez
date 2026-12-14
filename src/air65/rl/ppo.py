@@ -188,7 +188,9 @@ def train(a) -> Path:
             best_score = score
             torch.save({"model": ac.state_dict(), "iter": it, "samples": samples, "score": score}, out / "policy_best.pt")
         # speed curriculum: move on once the current cap is flown without many crashes
-        if (stage < len(stages) - 1 and it - stage_start >= a.stage_min_iters and crash < a.stage_crash):
+        # (and only once it passes gates: hovering safely must not count as mastering a stage)
+        if (stage < len(stages) - 1 and it - stage_start >= a.stage_min_iters and crash < a.stage_crash
+                and row[8] >= a.stage_gate_rate):
             stage, stage_start = stage + 1, it
             cfg.speed_cap = stages[stage]
             print(f"--- curriculum: speed cap {cfg.speed_cap:g} m/s from iter {it}", flush=True)
@@ -219,6 +221,7 @@ def main(argv=None) -> None:
                    help="speed caps in m/s, one stage each; 0 = no cap. Empty: use --speed-cap")
     p.add_argument("--stage-min-iters", type=int, default=100)
     p.add_argument("--stage-crash", type=float, default=0.35, help="advance when the crash fraction is below this")
+    p.add_argument("--stage-gate-rate", type=float, default=0.4, help="... and gates per second per drone above this")
     p.add_argument("--crash-penalty", type=float, default=10.0)
     p.add_argument("--min-std", type=float, default=0.05)
     p.add_argument("--no-compile", action="store_true")
