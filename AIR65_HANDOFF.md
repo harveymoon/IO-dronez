@@ -36,13 +36,13 @@ Buying: Archer T3U Plus.
    negatives; validate on real frames auto-labelled from mocap.
 5. State estimator: error-state Kalman filter, predict from sent sticks, gate detections to predicted corners
    (few px), PnP correction, delay compensation by replay.
-6. Simulator + system ID: GPU-vectorised (PyTorch/JAX) on the RTX 4500; Betaflight rate controller ported;
+6. Simulator + system ID: GPU-vectorised (PyTorch/JAX) on the RTX A4500; Betaflight rate controller ported;
    fit to blackbox logs and IR-dot paths until replays stay within ~10–15 cm.
 7. RL policy: PPO, state-only inputs, heavy randomisation, speed curriculum (5 s -> 4 s -> 3.5 s laps).
 8. Flight tests: human kill switch, disarm rules, nets, test ladder from hover to ten laps to loops.
 
 ## Open questions
-- Flight computer: Mac laptop or RTX 4500 PC?
+- Flight computer: Mac laptop or RTX A4500 PC?
 - Course: four racing gates or a warehouse-specific layout?
 - Custom sim vs existing GPU sim?
 

@@ -11,6 +11,9 @@ register `on_frame` callbacks (the logger and latency tools want every frame).
 from __future__ import annotations
 
 import json
+import os
+import signal
+import struct
 import subprocess
 import threading
 import time
@@ -95,18 +98,28 @@ class VideoSource:
         self.stop()
 
 
+FRAME_HEADER = struct.Struct("<4sIIQqII")  # magic, width, height, seq, t_ns, flags, reserved
+
+
 class KepyurSource(VideoSource):
-    """kp_live --frames writes each finished picture to stdout as rgb0 (4 bytes a pixel), no header.
-    Analog NTSC is 720x484. Status JSON comes on stderr once a second; the latest is in .status.
-    TODO(fork): a per-frame header (size, kepyur timestamp, lock) so sizes can change mid-stream."""
+    """kp_live (our Windows fork, kepyur/ branch `windows`) with --frames --frame-header: each
+    picture on stdout is a 36-byte header then width*height rgb0 pixels. The header's t_ns is
+    kepyur's steady_clock when decoding finished, which on Windows is the same QPC clock as
+    now_ns(), so frames are stamped with it (arrival is ~0.2 ms later; kept as `pipe_ns`).
+    Flag bit 0 is "locked", which kepyur only refreshes about once a second.
+    Status JSON comes on stderr once a second; the latest is in .status."""
 
     name = "kepyur"
 
-    def __init__(self, exe: str, mhz: float, width: int = 720, height: int = 484, extra_args=()) -> None:
+    def __init__(self, exe: str, mhz: float, kind: str = "analog", extra_args=(), env: dict | None = None,
+                 cmd: list[str] | None = None) -> None:
         super().__init__()
-        self.cmd = [exe, "--watch", str(mhz), "--kind", "analog", "--frames", *extra_args]
-        self.width, self.height = width, height
+        self.cmd = cmd or [exe, "--watch", str(mhz), "--kind", kind, "--frames", "--frame-header", *extra_args]
+        self.env = env
         self.status: dict = {}
+        self.locked = False
+        self.last_seq = -1
+        self.pipe_ns = 0
         self.proc: subprocess.Popen | None = None
 
     def _read_stderr(self) -> None:
@@ -118,27 +131,48 @@ class KepyurSource(VideoSource):
                 except json.JSONDecodeError:
                     pass
 
+    def _read_exact(self, n: int) -> bytearray | None:
+        buf = bytearray(n)
+        view, got = memoryview(buf), 0
+        while got < n:
+            k = self.proc.stdout.readinto(view[got:])
+            if not k:
+                return None
+            got += k
+        return buf
+
     def _run(self) -> None:
-        self.proc = subprocess.Popen(self.cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+        self.proc = subprocess.Popen(self.cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
+                                     env=self.env, creationflags=flags)
         threading.Thread(target=self._read_stderr, name="kepyur-stderr", daemon=True).start()
-        nbytes = self.width * self.height * 4
-        out = self.proc.stdout
         while not self._stop.is_set():
-            buf = bytearray(nbytes)
-            view, got = memoryview(buf), 0
-            while got < nbytes:
-                n = out.readinto(view[got:])
-                if not n:
-                    raise RuntimeError(f"kp_live exited (code {self.proc.poll()})")
-                got += n
-            t = now_ns()
-            rgb0 = np.frombuffer(buf, np.uint8).reshape(self.height, self.width, 4)
-            self._emit(np.ascontiguousarray(rgb0[:, :, 2::-1]), t)
+            head = self._read_exact(FRAME_HEADER.size)
+            if head is None:
+                break
+            magic, w, h, seq, t_ns, fl, _ = FRAME_HEADER.unpack(head)
+            if magic != b"KPF1":
+                raise RuntimeError(f"bad frame header {bytes(head[:4])!r}: is kp_live the fork with --frame-header?")
+            buf = self._read_exact(w * h * 4)
+            if buf is None:
+                break
+            self.pipe_ns = now_ns() - t_ns
+            self.locked, self.last_seq = bool(fl & 1), seq
+            rgb0 = np.frombuffer(buf, np.uint8).reshape(h, w, 4)
+            self._emit(np.ascontiguousarray(rgb0[:, :, 2::-1]), t_ns)
+        if not self._stop.is_set():
+            raise RuntimeError(f"kp_live exited (code {self.proc.wait(timeout=2)})")
 
     def stop(self) -> None:
+        """Ctrl+Break lets kp_live close the adapter properly; kill only if it doesn't exit."""
         self._stop.set()
-        if self.proc and self.proc.poll() is None:
-            self.proc.terminate()
+        p = self.proc
+        if p and p.poll() is None:
+            try:
+                p.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
+                p.wait(timeout=3)
+            except (subprocess.TimeoutExpired, OSError, ValueError):
+                p.kill()
         super().stop()
 
 

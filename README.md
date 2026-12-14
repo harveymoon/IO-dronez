@@ -2,7 +2,7 @@
 
 A stock BETAFPV Air65 flying gate laps from its own FPV video, with the PC sending sticks over ELRS.
 Plan: [AIR65_HANDOFF.md](AIR65_HANDOFF.md) and the living build-plan doc linked from it.
-Runs on Windows only (the RTX 4500 PC).
+Runs on Windows only (the RTX A4500 PC).
 
 ## Setup
 
@@ -30,8 +30,11 @@ channels 1-4 in µs, armed), `telemetry.csv` (battery, link stats), `video.avi` 
 
 ## Video sources
 
-- **kepyur** (main route): the RTL8812BU adapter as an SDR. Needs the Windows build of `kp_live` from
-  the fork in `kepyur/` (branch `windows`, not part of this repo) and the WinUSB driver via Zadig.
+- **kepyur** (main route): the RTL8812BU adapter as an SDR, through our Windows fork of kepyur in
+  `kepyur/` (branch `windows`, its own git repo, not pushed). Build it with
+  `powershell -ExecutionPolicy Bypass -File kepyur\scriptsuild-windows.ps1` (zig + ninja from pip, no
+  system installs); `air65` runs `kepyur/build/windows/kp_live.exe --frames --frame-header`. The adapter
+  needs the WinUSB driver via Zadig first. Not yet run against a real adapter.
 - **uvc** (fallback): analog receiver into the USB capture device. Most grabbers give 30 interlaced
   frames a second; `--fields` splits them into 60 half-height fields.
 - **file**: replays a recording, for testing without hardware.

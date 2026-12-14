@@ -11,6 +11,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+# install torch from the CUDA index: uv pip install torch --index-url https://download.pytorch.org/whl/cu126
+sim = ["torch>=2.4"]
 
 [project.scripts]
 air65 = "air65.cli:main"
