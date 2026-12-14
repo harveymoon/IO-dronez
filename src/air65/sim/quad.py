@@ -212,17 +212,24 @@ class QuadSim:
         put("mass", mass_kg, self.p.mass_kg)
         d = 0.0 if delay_ms is None else torch.as_tensor(delay_ms, dtype=torch.float32, device=self.device) / 1000 * self.p.pid_hz
         put("delay", torch.as_tensor(d).round().clamp(0, self.max_delay_sub).long(), 0)
-        for key in ("omega", "motor_w", "gyro", "current", "t", *bf.CTRL_KEYS, "thr"):
+        for key in ("omega", "motor_w", "gyro", "current", "t", *bf.CTRL_KEYS):
             s[key][m] = 0
         s["v_bat"][m] = s["v_oc"][m]
         s["armed"][m] = armed
         s["crashed"][m] = False
         self.hist[m] = 0
         if spinning and armed:
-            h = self.hover_throttle()
-            s["thr"][m] = h
-            self.hist[m, :, 3] = h
-            s["motor_w"][m] = (self.p.motor_idle + (1 - self.p.motor_idle) * h) * self.p.v_full / self.p.v_ref
+            stick = self.hover_throttle()
+            out = self._mixer_throttle(stick)
+            for key in ("thr1", "thr2", "thr"):
+                s[key][m] = out
+            s["air_on"][m] = 1.0
+            self.hist[m, :, 3] = stick
+            s["motor_w"][m] = (self.p.motor_idle + (1 - self.p.motor_idle) * out) * self.p.v_full / self.p.v_ref
+
+    def _mixer_throttle(self, stick: float) -> float:
+        mc = self.p.throttle_mincheck
+        return min(1.0, max(0.0, (stick - mc) / (1 - mc)))
 
     def hover_throttle(self) -> float:
         """Throttle stick (0..1) that holds a level hover at full charge, with sag, ignoring drag."""
@@ -236,7 +243,8 @@ class QuadSim:
         for _ in range(5):
             v = p.v_full - p_ind / p.prop_efficiency / v * p.r_internal_ohm
         cmd = w * p.v_ref / v
-        return float((cmd - p.motor_idle) / (1 - p.motor_idle))
+        out = (cmd - p.motor_idle) / (1 - p.motor_idle)          # mixer throttle
+        return float(p.throttle_mincheck + (1 - p.throttle_mincheck) * out)   # stick, past min_check
 
     # ---- stepping ------------------------------------------------------------------------------
 

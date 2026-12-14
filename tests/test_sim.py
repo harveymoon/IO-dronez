@@ -106,3 +106,29 @@ def test_compiled_matches_eager():
         run(sim, st, 0.3)
     for key in ("pos", "vel", "quat", "omega", "v_bat"):
         assert torch.allclose(sims[0].s[key], sims[1].s[key], atol=1e-3, rtol=1e-3), key
+
+
+def test_controller_details():
+    from air65.sim import betaflight as bf
+    from air65.sim import DroneParams
+    p = DroneParams()
+    c = bf.ControllerConsts.from_params(p, DEV)
+    s = bf.init_state(2, DEV)
+    armed = torch.ones(2, dtype=torch.bool, device=DEV)
+    gyro = torch.zeros(2, 3, device=DEV)
+    # throttle below min_check and full roll: airmode keeps every motor in range, iterm held at 0
+    st = torch.tensor([[1.0, 0, 0, 0.04], [1.0, 0, 0, 0.04]], device=DEV)
+    for _ in range(200):
+        motor, new = bf.pid_step(s, st, gyro, armed, c)
+        s = {**s, **new}
+    assert s["thr"].abs().max() < 1e-6                 # deadzone
+    assert (motor >= p.motor_idle - 1e-6).all() and (motor <= 1 + 1e-6).all()
+    assert motor.max() - motor.min() > 0.5             # airmode still gives roll authority
+    assert s["iterm"].abs().max() == 0                 # not active below 25 % throttle
+    # past 25 % throttle airmode activates and I builds (small stick: a saturated mix would
+    # stop I on purpose, Betaflight's windup limit; and iterm relax holds it while the stick moves)
+    st[:, 0], st[:, 3] = 0.2, 0.5
+    for _ in range(400):
+        motor, new = bf.pid_step(s, st, gyro, armed, c)
+        s = {**s, **new}
+    assert s["air_on"].min() == 1 and s["iterm"][:, 0].abs().min() > 0
