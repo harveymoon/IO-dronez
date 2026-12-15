@@ -121,3 +121,8 @@ and fly in a netted area.
 
 600 mm square boards with a 400 mm opening, 6 mm thick, matte fluorescent orange on both faces,
 the opening centred 1.00 m above the floor. The fabrication drawing is in `cad/PDF/`.
+
+## License
+
+GPL-3.0 or later; see [LICENSE](LICENSE). The simulator ports Betaflight's rate controller, and
+Betaflight is GPL-3.0.

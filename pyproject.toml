@@ -1,6 +1,7 @@
 [project]
 name = "air65"
 version = "0.1.0"
+license = "GPL-3.0-or-later"
 description = "Air65 vision-only autonomous flight: link, video, logging and latency tools"
 requires-python = ">=3.12"
 dependencies = [
