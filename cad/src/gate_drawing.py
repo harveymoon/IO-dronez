@@ -33,8 +33,8 @@ def gate_drawing():
                material="6 MM FOAMED PVC (OR 6 MM MDF)", general_tolerance="ISO 2768-m", notes=[
                    "QTY 8. ALL 8 NEST ON ONE 1220 X 2440 SHEET (2 X 4).",
                    "OUTER AND OPENING CORNERS SHARP AND SQUARE; OPENING CORNER RADIUS 3 MAX.",
-                   "FRONT FACE: MATTE FLUORESCENT ORANGE, RAL 2005. NO GLOSS, NO TEXT OR LOGOS.",
-                   "BACK FACE AND ALL EDGES: MATTE MID GREY, RAL 7037.",
+                   "BOTH FACES: MATTE FLUORESCENT ORANGE, RAL 2005. NO GLOSS, NO TEXT OR LOGOS.",
+                   "EDGES: SAME ORANGE OR MATTE BLACK, RAL 9005.",
                    "COUNTERSINKS ON THE FRONT FACE. HOLES ON THE VERTICAL CENTRE LINE.",
                    "KEEP FLAT: NO WARP OVER 2 MM. STORE FLAT.",
                ], **COMMON)

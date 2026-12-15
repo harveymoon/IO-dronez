@@ -23,9 +23,9 @@ To rehearse with no hardware:
 
 - Print a checkerboard: 10 x 7 squares (9 x 6 inner corners), 25 mm squares, glued flat to card.
   Measure a square with calipers and use that number for `--square`.
-- Gate boards: 600 mm square with a 400 mm square opening, 6 mm sheet, matte. The front should
-  stand out from the room (matte fluorescent orange, RAL 2005), with a different colour on the
-  back (matte grey, RAL 7037). Stand: the opening's centre 1.00 m above the floor. Fabricator
+- Gate boards: 600 mm square with a 400 mm square opening, 6 mm sheet, matte fluorescent orange
+  (RAL 2005) on both faces: the detector finds corners from either side, so a gate seen from
+  behind still gives a position fix. Stand: the opening's centre 1.00 m above the floor. Fabricator
   drawing: `cad/PDF/air65_gate_drawing.pdf` (model `cad/src/gate.py`).
 - A start pad mark on the floor, 1 m before gate 0 (as in `courses/oval-4.json`), until the
   course is measured.
