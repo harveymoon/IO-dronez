@@ -1,53 +1,123 @@
-# Air65 vision-only autonomous flight
+# IO-dronez
 
-A stock BETAFPV Air65 flying gate laps from its own FPV video, with the PC sending sticks over ELRS.
-Plan: [AIR65_HANDOFF.md](AIR65_HANDOFF.md) and the living build-plan doc linked from it.
-Runs on Windows only (the RTX A4500 PC).
+A stock BETAFPV Air65 (a 65 mm analog whoop running Betaflight) flies laps through gates with
+nobody steering. The drone's FPV video is the only thing the computer sees. The computer finds the
+gate corners in each frame, works out where the drone is, and sends four stick values back over
+ELRS 100 times a second, as a pilot's radio would.
+
+**Status:** the whole loop runs in simulation. It takes off from a pad, flies three laps of a
+four-gate oval at about 2 s a lap, and lands, using the same code that will fly the real drone.
+It has not flown the real drone yet; [HARDWARE_DAY.md](HARDWARE_DAY.md) is the plan for that.
+
+## Thanks
+
+This project exists because of **Saqoosha**, who built an autonomous Air65 that flies gates from
+its own analog video, and showed how in his videos:
+
+- [The basics: ten laps of four gates](https://www.youtube.com/watch?v=Xip9WiQ0mCw)
+- [Power loops, desk takeoff and landing](https://www.youtube.com/watch?v=rGLkQPZ23mE)
+
+He hasn't released his code. Everything here was written from scratch, but the approach is his:
+analog video into a corner-detecting network, a Kalman filter against measured gates, and a
+reinforcement-learning policy trained in a simulator with Betaflight's controller inside it. Thank
+you for sharing it so clearly.
+
+Also thanks to [kepyur](https://github.com/gilankpam/kepyur) by gilankpam, which turns a cheap
+Wi-Fi adapter into an analog video receiver, and to [Betaflight](https://github.com/betaflight/betaflight),
+whose rate controller is ported into our simulator.
+
+## How it works
+
+```
+analog video ──► corner detector ──► Kalman filter ──► pilot ──► ELRS sticks (100 Hz)
+ (kepyur, 60 fps)   (small CNN)       (gates measured     │
+                                        in advance)       ├─ takeoff, landing: plain control code
+                                                          └─ race: neural-network policy
+```
+
+1. **Video.** kepyur decodes the drone's analog signal with an RTL8812BU Wi-Fi adapter. A USB
+   capture device with an ordinary receiver is the fallback.
+2. **Corner detector.** A small network finds gate corners in every frame (about 4 ms on an RTX
+   A4500). It is trained on rendered images with analog noise, tearing and OSD text added, and
+   will be fine-tuned on real frames.
+3. **State estimator.** An error-state Kalman filter predicts the drone's motion from the sticks
+   it was sent, then corrects it with detected corners against the measured gate positions. It
+   allows for the video arriving late.
+4. **Pilot.** A takeoff controller climbs from the pad to gate height. The policy flies the
+   race: a small network that reads the estimated state and the next two gates and outputs four
+   sticks. Afterwards a landing controller sinks slowly and stops the motors at the floor. The
+   pilot lands if it loses the gates, and disarms if the estimate leaves the safety fence.
+5. **Simulator and training.** A batched PyTorch quadcopter model with Betaflight's rate
+   controller runs thousands of drones at once on the GPU. Training uses PPO with randomised
+   delays, thrust, mass, battery and gate positions, and a speed curriculum.
+6. **Dashboard.** `air65 ui` shows the camera with detections, the map, the sticks, pre-flight
+   checks and lap times, with go, abort and kill buttons. It also replays past flights.
+
+## Layout
+
+| Path | What's there |
+| --- | --- |
+| `src/air65/link.py`, `crsf.py` | ELRS link: CRSF sticks at 100 Hz, telemetry, failsafe rules |
+| `src/air65/video.py` | Video sources: kepyur, USB capture, recorded file |
+| `src/air65/vision/` | Scene renderer, analog artefacts, corner detector and its training |
+| `src/air65/estimator/` | Kalman filter, camera model |
+| `src/air65/sim/`, `src/air65/rl/` | Simulator, Betaflight port, racing environment, PPO |
+| `src/air65/fly/` | Pilot, real-time flight loop, simulator rig |
+| `src/air65/ui/` | Flight dashboard |
+| `courses/` | Course files (gate positions and shapes) |
+| `cad/` | Gate and stand model, fabrication drawing (`cad/PDF/air65_gate_drawing.pdf`) |
+| `tests/` | `pytest` suite |
 
 ## Setup
+
+Windows, Python 3.12, an NVIDIA GPU for training.
 
 ```
 uv venv --python 3.12 .venv
 uv pip install --python .venv -e ".[dev]"
+uv pip install --python .venv torch --index-url https://download.pytorch.org/whl/cu126
 .venv\Scripts\python -m pytest
 ```
 
-## Stage 1 tools
+Trained models and flight logs are not in the repo (`runs/`, `logs/`).
+
+## Train and fly in the simulator
+
+```
+python -m air65.vision.train --steps 20000 --label det-v1
+python -m air65.rl.ppo --course courses/oval-4.json --envs 16384 --iters 300
+air65 ui
+air65 fly --sim --wait-go --time-scale 0.5 --policy runs/<run>/policy_best.pt --detector runs/<run>/detector.pt
+```
+
+`--wait-go` keeps the drone on the pad until you press go in the dashboard, and go stays locked
+until every pre-flight check passes. `--time-scale 0.5` runs the simulator at half speed, for a
+PC that can't run it and everything else in real time.
+
+## Hardware tools
 
 | Command | What it does |
 | --- | --- |
-| `air65 ports` | List COM ports (find the ELRS TX module) |
-| `air65 link --port COM5` | Neutral, **disarmed** sticks at 100 Hz; prints real send interval, link quality, RSSI, battery |
-| `air65 video --video uvc` / `--video kepyur --mhz 5800` | Preview a video source with frame-rate and jitter stats |
-| `air65 joystick` | Live joystick axes, to work out the `--map` for the TX15 over USB |
-| `air65 record --video uvc --port COM5 --joystick 0 --preview` | Fly through the PC with the TX15 as a USB joystick; logs video, frame times, sticks sent, telemetry |
-| `air65 latency-flash --video uvc --method dtr --flash-port COM7` | Glass-to-glass delay: an LED on a USB-serial adapter's DTR pin, toggled at random times |
-| `air65 latency-osd --video uvc --port COM5` | Stick-to-video delay, disarmed: steps a stick and watches Betaflight's OSD stick overlay |
+| `air65 ports` | List COM ports (find the ELRS transmitter) |
+| `air65 link --port COM5` | Neutral, **disarmed** sticks at 100 Hz; prints send rate, link quality, battery |
+| `air65 video --video kepyur --mhz 5800` | Preview a video source with frame-rate stats |
+| `air65 record --video uvc --port COM5 --joystick 0` | Fly by hand through the PC and log everything |
+| `air65 latency-flash` / `latency-osd` | Glass-to-glass and stick-to-video delay |
+| `air65 calib-lens` / `calib-mount` | Camera lens and tilt |
+| `air65 replay logs/<flight>` | Run the detector and estimator over a recorded flight |
+| `air65 fly --port COM5 --video kepyur ...` | The real thing |
 
-Logs go to `logs/<date>_<time>_<label>/`: `meta.json`, `sticks.csv` (scheduled tick and write time,
-channels 1-4 in µs, armed), `telemetry.csv` (battery, link stats), `video.avi` and `frames.csv`
-(arrival time of every frame). All times are `time.perf_counter_ns()` on this PC.
+kepyur on Windows runs through our fork in `kepyur/` (its own repo, not included here). The
+adapter needs the WinUSB driver, installed with Zadig.
 
-## Video sources
+## Safety
 
-- **kepyur** (main route): the RTL8812BU adapter as an SDR, through our Windows fork of kepyur in
-  `kepyur/` (branch `windows`, its own git repo, not pushed). Build it with
-  `powershell -ExecutionPolicy Bypass -File kepyur\scriptsuild-windows.ps1` (zig + ninja from pip, no
-  system installs); `air65` runs `kepyur/build/windows/kp_live.exe --frames --frame-header`. The adapter
-  needs the WinUSB driver via Zadig first. Not yet run against a real adapter.
-- **uvc** (fallback): analog receiver into the USB capture device. Most grabbers give 30 interlaced
-  frames a second; `--fields` splits them into 60 half-height fields.
-- **file**: replays a recording, for testing without hardware.
+The link starts disarmed, arms only with the throttle down, disarms if sticks go stale for
+250 ms, and sends disarm frames on exit. `link` and `latency-osd` never arm. In flight, Space or
+Esc in the terminal or the dashboard disarms immediately. Set Betaflight's failsafe to **Drop**,
+and fly in a netted area.
 
-## Betaflight checklist before the first link test
+## Gates
 
-- Receiver channel map `AETR` (the default; `--channel-order` if not). Arm on AUX1 (channel 5) high.
-- Failsafe stage 2 procedure: **Drop**.
-- OSD: stick overlay element on (for `latency-osd`), plus battery voltage.
-- Blackbox: gyro, setpoint, motors, at the highest rate the flash allows.
-- Note the rates, filter settings and camera tilt in the flight log `--notes`: the simulator needs them.
-
-## Safety in the link code
-
-The link starts disarmed, arms only with throttle at the bottom, disarms if the sticks go stale for
-250 ms, and sends disarmed frames for 0.3 s on close. `link` and `latency-osd` never arm.
+600 mm square boards with a 400 mm opening, 6 mm thick, matte fluorescent orange on both faces,
+the opening centred 1.00 m above the floor. The fabrication drawing is in `cad/PDF/`.
